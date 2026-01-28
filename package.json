@@ -1,0 +1,32 @@
+{
+  "name": "ai-chat-app-api",
+  "version": "1.0.0",
+  "description": "Backend for AI Chat App",
+  "keywords": [],
+  "license": "MIT",
+  "author": "Sandesh",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "dev": "tsc --noEmit && tsx --watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.0.2",
+    "cors": "^2.8.6",
+    "dotenv": "^17.2.3",
+    "drizzle-orm": "^0.45.1",
+    "express": "^5.2.1",
+    "openai": "^6.16.0",
+    "stream-chat": "^9.29.0"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/node": "^25.0.10",
+    "drizzle-kit": "^0.31.8",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
+  }
+}
