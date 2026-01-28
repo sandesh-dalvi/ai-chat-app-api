@@ -106,10 +106,29 @@ app.post("/chat", async (req: Request, res: Response): Promise<any> => {
         .json({ error: "User not found in database. Please Register First" });
     }
 
+    //fetch users chat history for context
+    const chatHitory = await db
+      .select()
+      .from(chats)
+      .where(eq(chats.userId, userId))
+      .orderBy(chats.createdAt)
+      .limit(10);
+
+    //format the chat history for openAI
+    const conversation: ChatCompletionMessageParam[] = chatHitory.flatMap(
+      (chat) => [
+        { role: "user", content: chat.message },
+        { role: "assistant", content: chat.reply },
+      ],
+    );
+
+    //add latest user messages to the conversation
+    conversation.push({ role: "user", content: message });
+
     //send message to openRouter API AI
     const response = await openai.chat.completions.create({
       model: process.env.OPENROUTER_MODEL!,
-      messages: [{ role: "user", content: message }],
+      messages: conversation as ChatCompletionMessageParam[],
     });
 
     const aiMessage =
