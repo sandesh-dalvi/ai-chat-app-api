@@ -1,6 +1,9 @@
 import express, { Request, Response } from "express";
 import cors from "cors";
 import dotenv from "dotenv";
+import helmet from "helmet";
+
+import rateLimiter from "express-rate-limit";
 
 import { StreamChat } from "stream-chat";
 import OpenAI from "openai";
@@ -14,9 +17,19 @@ dotenv.config();
 
 const app = express();
 
+app.use(helmet());
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
+
+//add rate limiter
+const apiLimiter = rateLimiter({
+  windowMs: 15 * 60 * 1000, //15 minutes
+  max: 10,
+  message: {
+    error: "Too many requests from this IP, please try again after 15 minutes",
+  },
+});
 
 //Initialize Stream Chat Client
 const chatClient = StreamChat.getInstance(
@@ -33,6 +46,7 @@ const openai = new OpenAI({
 // Register user with Stream Chat
 app.post(
   "/register-user",
+  apiLimiter,
   async (req: Request, res: Response): Promise<any> => {
     const { email, name } = req.body;
 
@@ -77,108 +91,116 @@ app.post(
 );
 
 //send message to AI
-app.post("/chat", async (req: Request, res: Response): Promise<any> => {
-  const { message, userId } = req.body;
+app.post(
+  "/chat",
+  apiLimiter,
+  async (req: Request, res: Response): Promise<any> => {
+    const { message, userId } = req.body;
 
-  if (!message || !userId) {
-    return res.status(400).json({ error: "Message and UserId are required" });
-  }
-
-  try {
-    //verify user exists
-    const userResponse = await chatClient.queryUsers({ id: userId });
-
-    if (!userResponse.users.length) {
-      return res
-        .status(404)
-        .json({ error: "User not found. Please Resgister First" });
+    if (!message || !userId) {
+      return res.status(400).json({ error: "Message and UserId are required" });
     }
 
-    //check for user in db
-    const existingUser = await db
-      .select()
-      .from(users)
-      .where(eq(users.userId, userId));
+    try {
+      //verify user exists
+      const userResponse = await chatClient.queryUsers({ id: userId });
 
-    if (!existingUser.length) {
-      return res
-        .status(404)
-        .json({ error: "User not found in database. Please Register First" });
+      if (!userResponse.users.length) {
+        return res
+          .status(404)
+          .json({ error: "User not found. Please Resgister First" });
+      }
+
+      //check for user in db
+      const existingUser = await db
+        .select()
+        .from(users)
+        .where(eq(users.userId, userId));
+
+      if (!existingUser.length) {
+        return res
+          .status(404)
+          .json({ error: "User not found in database. Please Register First" });
+      }
+
+      //fetch users chat history for context
+      const chatHitory = await db
+        .select()
+        .from(chats)
+        .where(eq(chats.userId, userId))
+        .orderBy(chats.createdAt)
+        .limit(10);
+
+      //format the chat history for openAI
+      const conversation: ChatCompletionMessageParam[] = chatHitory.flatMap(
+        (chat) => [
+          { role: "user", content: chat.message },
+          { role: "assistant", content: chat.reply },
+        ],
+      );
+
+      //add latest user messages to the conversation
+      conversation.push({ role: "user", content: message });
+
+      //send message to openRouter API AI
+      const response = await openai.chat.completions.create({
+        model: process.env.OPENROUTER_MODEL!,
+        messages: conversation as ChatCompletionMessageParam[],
+      });
+
+      const aiMessage =
+        response.choices[0].message?.content ?? "No response from AI";
+
+      //save chat to db
+      await db.insert(chats).values({
+        userId,
+        message,
+        reply: aiMessage,
+      });
+
+      //create or get a stream chat channel
+      const channel = chatClient.channel("messaging", `chat-${userId}`, {
+        name: "AI Chat",
+        created_by_id: "ai_bot",
+      } as any);
+
+      await channel.create();
+      await channel.sendMessage({ text: aiMessage, user_id: "ai_bot" });
+
+      res.status(200).json({ reply: aiMessage });
+    } catch (error) {
+      console.log("Error generating AI response: ", error);
+
+      return res.status(500).json({ error: "Internal Server Error" });
+    }
+  },
+);
+
+//get chat history for a user
+app.post(
+  "/get-messages",
+  apiLimiter,
+  async (req: Request, res: Response): Promise<any> => {
+    const { userId } = req.body;
+
+    if (!userId) {
+      return res.status(400).json({ error: "UserId is required" });
     }
 
-    //fetch users chat history for context
-    const chatHitory = await db
-      .select()
-      .from(chats)
-      .where(eq(chats.userId, userId))
-      .orderBy(chats.createdAt)
-      .limit(10);
+    try {
+      const chatHitory = await db
+        .select()
+        .from(chats)
+        .where(eq(chats.userId, userId));
 
-    //format the chat history for openAI
-    const conversation: ChatCompletionMessageParam[] = chatHitory.flatMap(
-      (chat) => [
-        { role: "user", content: chat.message },
-        { role: "assistant", content: chat.reply },
-      ],
-    );
+      res.status(200).json({ messages: chatHitory });
+    } catch (error) {
+      console.log("Error fetching chat history: ", error);
 
-    //add latest user messages to the conversation
-    conversation.push({ role: "user", content: message });
-
-    //send message to openRouter API AI
-    const response = await openai.chat.completions.create({
-      model: process.env.OPENROUTER_MODEL!,
-      messages: conversation as ChatCompletionMessageParam[],
-    });
-
-    const aiMessage =
-      response.choices[0].message?.content ?? "No response from AI";
-
-    //save chat to db
-    await db.insert(chats).values({
-      userId,
-      message,
-      reply: aiMessage,
-    });
-
-    //create or get a stream chat channel
-    const channel = chatClient.channel("messaging", `chat-${userId}`, {
-      name: "AI Chat",
-      created_by_id: "ai_bot",
-    } as any);
-
-    await channel.create();
-    await channel.sendMessage({ text: aiMessage, user_id: "ai_bot" });
-
-    res.status(200).json({ reply: aiMessage });
-  } catch (error) {
-    console.log("Error generating AI response: ", error);
-
-    return res.status(500).json({ error: "Internal Server Error" });
-  }
-});
-
-//get vhat history for a user
-app.post("/get-messages", async (req: Request, res: Response): Promise<any> => {
-  const { userId } = req.body;
-
-  if (!userId) {
-    return res.status(400).json({ error: "UserId is required" });
-  }
-
-  try {
-    const chatHitory = await db
-      .select()
-      .from(chats)
-      .where(eq(chats.userId, userId));
-
-    res.status(200).json({ messages: chatHitory });
-  } catch (error) {
-    console.log("Error fetching chat history: ", error);
-
-    res.status(500).json({ error: "Internal Server Error" });
-  }
-});
+      res.status(500).json({ error: "Internal Server Error" });
+    }
+  },
+);
 
 const PORT = process.env.PORT || 5000;
 
